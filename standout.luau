@@ -6801,8 +6801,9 @@ _G.StandOutParts.Resources = function(ctx: any): any
 	local settingKeys = { Harvest = "AutoHarvest", Supplies = "AutoSupplies", Arrows = "AutoArrows", Crates = "AutoCrates" }
 	local arrowItems = {
 		["Mysterious Arrow"] = true, ["Lucky Arrow"] = true, ["Bizarre Arrow"] = true,
-		["Mysterious Arrow [Part 3]"] = true, ["Mysterious Arrow [Part 5]"] = true,
-		["Over Heaven Arrow"] = true,
+		["Mysterious Arrow [Part 3]"] = true, ["Mysterious Arrow [Part 4]"] = true,
+		["Mysterious Arrow [Part 5]"] = true, ["Mysterious Arrow [Part 6]"] = true,
+		["Mysterious Rock"] = true, ["Over Heaven Arrow"] = true,
 	}
 	local cache: any = { Harvest = {}, Supplies = {}, Arrows = {}, Crates = {} }
 	local caseIds = {}
@@ -7848,8 +7849,14 @@ _G.StandOutParts.Incidents = function(ctx)
 		local current = memory("byte", pointer + 1) == 6
 		if not current and memory("byte", pointer) ~= 6 then return nil end
 		local exponent = memory("byte", pointer + (current and 4 or 5))
-		if not integer(exponent, 0, 7) or current and memory("byte", pointer + 7) ~= math.min(2 ^ exponent - 1, 255) then return nil end
-		return exponent
+		if not integer(exponent, 0, 7) then return nil end
+		local mask = math.min(2 ^ exponent - 1, 255)
+		if current then
+			if memory("byte", pointer + 3) == mask and integer(memory("uintptr", pointer + 16), 65536, 281474976710655) then return exponent, 16, 24 end
+			if memory("byte", pointer + 7) == mask and integer(memory("uintptr", pointer + 40), 65536, 281474976710655) then return exponent, 40, 32 end
+			return nil
+		end
+		return exponent, 40, 32
 	end
 	local function nativePointer(row)
 		if integer(row.addr, 65536, 281474976710655) then
@@ -7876,10 +7883,10 @@ _G.StandOutParts.Incidents = function(ctx)
 		if not integer(pointer, 65536, 281474976710655) then return nil end
 		local array, arrayCount, nodes = nil, 0, pointer
 		if nativeTables[pointer] then
-			local exponent = tableExponent(pointer)
+			local exponent, nodeOffset, arrayOffset = tableExponent(pointer)
 			if exponent == nil then return nil end
-			arrayCount, array = memory("int", pointer + 8), memory("uintptr", pointer + 32)
-			nodes = memory("uintptr", pointer + 40)
+			arrayCount, array = memory("int", pointer + 8), memory("uintptr", pointer + arrayOffset)
+			nodes = memory("uintptr", pointer + nodeOffset)
 			if not integer(exponent, 0, 7) or not integer(arrayCount, 0, 128)
 				or not integer(nodes, 65536, 281474976710655)
 				or (arrayCount > 0 and not integer(array, 65536, 281474976710655)) then return nil end
@@ -7953,7 +7960,9 @@ _G.StandOutParts.Incidents = function(ctx)
 		if not integer(pointer, 65536, 281474976710655) then return nil end
 		local current = memory("byte", pointer + 1) == 7
 		if not current and memory("byte", pointer) ~= 7 then return nil end
-		if memory("byte", pointer + (current and 5 or 3)) ~= 0 then return nil end
+		if current then
+			if memory("byte", pointer + 3) ~= 0 and memory("byte", pointer + 5) ~= 0 then return nil end
+		elseif memory("byte", pointer + 3) ~= 0 then return nil end
 		local count = memory("byte", pointer + 4)
 		if not integer(count, 1, 48) then return nil end
 		local refs = {}
@@ -8858,10 +8867,12 @@ _G.StandOutParts.Incidents = function(ctx)
 		local pointer = owner.viewPointer
 		if not integer(pointer, 65536, 281474976710655) then return false end
 		local nodes, slots = pointer, 128
+		local nodeOffset = 40
 		if nativeTables[pointer] then
-			local exponent = tableExponent(pointer)
+			local exponent, resolvedNode = tableExponent(pointer)
 			if not integer(exponent, 0, 7) then return false end
-			nodes, slots = memory("uintptr", pointer + 40), 2 ^ exponent
+			nodeOffset = resolvedNode or 40
+			nodes, slots = memory("uintptr", pointer + nodeOffset), 2 ^ exponent
 		end
 		local ok, rows = pcall(readNative, nodes, slots)
 		if not ok or type(rows) ~= "table" then return false end
@@ -8882,7 +8893,7 @@ _G.StandOutParts.Incidents = function(ctx)
 		if kind == "uintptr" and (not integer(value, 65536, 281474976710655) or tableExponent(value) == nil) then return false end
 		local latest = controller.TabletopState(owner, state)
 		if not latest or not latest.ViewEligible or owner.viewPointer ~= pointer
-			or nativeTables[pointer] and memory("uintptr", pointer + 40) ~= nodes then return false end
+			or nativeTables[pointer] and memory("uintptr", pointer + nodeOffset) ~= nodes then return false end
 		local written, result = pcall(writeMemory, kind, field, value)
 		local changed = memory(kind, field) == value
 		if written and changed and kind == "uintptr" then owner.presetView = overhead and pointer or nil end
@@ -11278,9 +11289,15 @@ _G.StandOutParts.PhoneSnapshotReader = function(ctx: any): any
 		local current = memory("byte", address + 1) == 6
 		if not current and memory("byte", address) ~= 6 then return nil end
 		local exponent = memory("byte", address + (current and 4 or 5))
-		if not phoneInteger(exponent, 0, 7) or current and memory("byte", address + 7) ~= math.min(2 ^ exponent - 1, 255) then return nil end
-		local arrayCount, nodes = memory("int", address + 8), memory("uintptr", address + 40)
-		if not phoneInteger(exponent, 0, 7) or not phoneInteger(arrayCount, 0, 128) or not pointer(nodes) then return nil end
+		if not phoneInteger(exponent, 0, 7) then return nil end
+		local mask, nodeOffset = math.min(2 ^ exponent - 1, 255), 40
+		if current then
+			if memory("byte", address + 3) == mask and pointer(memory("uintptr", address + 16)) then nodeOffset = 16
+			elseif memory("byte", address + 7) == mask and pointer(memory("uintptr", address + 40)) then nodeOffset = 40
+			else return nil end
+		end
+		local arrayCount, nodes = memory("int", address + 8), memory("uintptr", address + nodeOffset)
+		if not phoneInteger(arrayCount, 0, 128) or not pointer(nodes) then return nil end
 		local count, map = 2 ^ exponent, {}
 		local rows = rowsAt(nodes, count)
 		if not rows then return nil end
@@ -11301,7 +11318,11 @@ _G.StandOutParts.PhoneSnapshotReader = function(ctx: any): any
 		return map
 	end
 	local function uprefs(closure: any): any
-		if not tagged(closure, 7) or memory("byte", closure + (memory("byte", closure + 1) == 7 and 5 or 3)) ~= 0 then return nil end
+		if not tagged(closure, 7) then return nil end
+		local current = memory("byte", closure + 1) == 7
+		if current then
+			if memory("byte", closure + 3) ~= 0 and memory("byte", closure + 5) ~= 0 then return nil end
+		elseif memory("byte", closure + 3) ~= 0 then return nil end
 		local count = memory("byte", closure + 4)
 		if not phoneInteger(count, 1, 48) then return nil end
 		local refs = {}
